@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1220">
+  <title>桌面机器人控制台</title>
+  <style>
+    :root{color-scheme:dark;--bg:#0b1220;--panel:#152236;--border:#273b54;--text:#eaf4ff;--muted:#a7b9ce;--accent:#55dccc}
+    *{box-sizing:border-box}
+    body{margin:0;min-height:100vh;background:radial-gradient(ellipse at top,#183653,var(--bg) 65%);font:16px system-ui,sans-serif;color:var(--text);padding:36px 16px}
+    main{width:min(100%,620px);margin:0 auto}
+    header,.control{display:flex;align-items:center;justify-content:space-between;gap:16px}
+    header{margin-bottom:20px}
+    h1,h2,p,figure{margin:0}
+    h1{font-size:clamp(20px,5vw,28px)}
+    h2{font-size:16px}
+    #connection{font-size:13px;color:var(--muted);white-space:nowrap}
+    section{border:1px solid var(--border);border-radius:20px;background:linear-gradient(155deg,#192b42,var(--panel));padding:16px}
+    .control{padding:2px 2px 16px}
+    #vision-state,#servo-state,figcaption{margin-top:4px;color:var(--muted);font-size:13px}
+    #vision-switch{flex:none;width:56px;height:34px;border:1px solid #48627b;border-radius:999px;background:#283a50;cursor:pointer}
+    #vision-switch::after{content:"";display:block;width:22px;height:22px;border-radius:50%;background:#c1d1e2;transition:transform .15s}
+    #vision-switch[aria-checked="true"]{background:#1d625f;border-color:var(--accent)}
+    #vision-switch[aria-checked="true"]::after{transform:translateX(20px);background:var(--accent)}
+    #vision-switch:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+    #vision-switch:disabled{opacity:.55;cursor:default}
+    figure{background:var(--bg);border:1px solid var(--border);border-radius:12px;overflow:hidden}
+    canvas{display:block;width:100%;height:auto}
+    canvas[hidden]{display:none}
+    figcaption{text-align:center;padding:24px 14px;margin:0}
+    section + section{margin-top:14px}
+    .servo-buttons{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:14px 0 8px}
+    .servo-buttons button{min-height:44px;border:1px solid #48627b;border-radius:9px;background:#233a53;color:var(--text);font:inherit;font-size:14px;cursor:pointer}
+    .servo-buttons button:not(:disabled):hover{border-color:var(--accent)}
+    .servo-buttons button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+    .servo-buttons button:disabled{opacity:.55;cursor:default}
+    @media(prefers-reduced-motion:reduce){#vision-switch::after{transition:none}}
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>桌面机器人控制台</h1>
+      <span id="connection" role="status">正在连接</span>
+    </header>
+    <section aria-labelledby="servo-title">
+      <h2 id="servo-title">舵机点动</h2>
+      <div class="servo-buttons" aria-label="舵机控制">
+        <button type="button" data-servo="left" disabled>左转</button>
+        <button type="button" data-servo="center" disabled>回中</button>
+        <button type="button" data-servo="right" disabled>右转</button>
+        <button type="button" data-servo="stop" disabled>停止</button>
+      </div>
+      <p id="servo-state" role="status">读取连接状态…</p>
+    </section>
+    <section aria-labelledby="vision-title">
+      <div class="control">
+        <div>
+          <h2 id="vision-title">视觉模式</h2>
+          <p id="vision-state" role="status">正在读取状态…</p>
+        </div>
+        <button type="button" id="vision-switch" role="switch" aria-checked="false"
+                aria-labelledby="vision-title" aria-describedby="vision-state" disabled></button>
+      </div>
+      <figure>
+        <canvas id="camera-image" aria-label="带人脸框的摄像头预览" hidden></canvas>
+        <figcaption id="camera-status">开启视觉模式后显示摄像头画面，并启用人体跟随。</figcaption>
+      </figure>
+    </section>
+  </main>
+  <script>
+    const connection = document.getElementById('connection');
+    const visionState = document.getElementById('vision-state');
+    const visionSwitch = document.getElementById('vision-switch');
+    const cameraImage = document.getElementById('camera-image');
+    const cameraStatus = document.getElementById('camera-status');
+    const servoState = document.getElementById('servo-state');
+    const servoButtons = document.querySelectorAll('[data-servo]');
+    let state = 'offline';
+    let setting = false;
+    let servoBusy = false;
+    const servoQueue = [];
+    const maxPendingSteps = 6;
+    let servoMessage = '每点一次左转或右转，目标移动 15°，范围 ±45°。';
+    let requestVersion = 0;
+    let cameraController;
+
+    const stateLabels = {
+      offline: '等待机器人连入 Wi-Fi',
+      unavailable: '摄像头服务初始化失败',
+      off: '已关闭',
+      starting: '正在启动摄像头…',
+      active: '人体跟随已开启',
+      stopping: '正在关闭…',
+      error: '启动或采集失败，请检查摄像头后重试'
+    };
+
+    function showCameraMessage(message) {
+      cameraImage.hidden = true;
+      cameraStatus.hidden = false;
+      cameraStatus.textContent = message;
+    }
+
+    function drawCameraFrame(frame, faces) {
+      cameraImage.width = frame.width;
+      cameraImage.height = frame.height;
+      const context = cameraImage.getContext('2d');
+      context.drawImage(frame, 0, 0);
+      context.strokeStyle = '#55dccc';
+      context.fillStyle = '#55dccc';
+      context.lineWidth = Math.max(2, frame.width / 250);
+      context.font = `${Math.max(14, Math.round(frame.width / 40))}px system-ui`;
+      for (const [left, top, right, bottom] of faces) {
+        const x = left * frame.width / 10000;
+        const y = top * frame.height / 10000;
+        context.strokeRect(x, y, (right - left) * frame.width / 10000,
+                                 (bottom - top) * frame.height / 10000);
+        context.fillText('人脸', x, Math.max(16, y - 4));
+      }
+      cameraImage.hidden = false;
+      cameraStatus.hidden = true;
+    }
+
+    function renderServo() {
+      const ready = ['off', 'error', 'unavailable'].includes(state);
+      if (!ready || setting) servoQueue.length = 0;
+      for (const button of servoButtons) {
+        const step = ['left', 'right'].includes(button.dataset.servo);
+        button.disabled = !ready || setting || (step && servoQueue.length >= maxPendingSteps);
+      }
+      servoState.textContent = state === 'offline' ? '等待连接…' :
+        !ready ? '关闭视觉模式后可点动。' : servoMessage;
+    }
+
+    async function sendServo(command) {
+      if (command === 'stop' || command === 'center') servoQueue.length = 0;
+      servoQueue.push(command);
+      renderServo();
+      if (servoBusy) return;
+      servoBusy = true;
+      try {
+        while (servoQueue.length) {
+          const next = servoQueue.shift();
+          renderServo();
+          const response = await fetch('/servo', {
+            method: 'POST', headers: {'X-Robot-Servo': next}, signal: AbortSignal.timeout(2500)
+          });
+          if (!response.ok) throw new Error('servo unavailable');
+          const target = response.headers.get('X-Robot-Servo-Angle');
+          if (next === 'stop') {
+            servoMessage = 'PWM 已关闭。';
+          } else if (target !== null) {
+            const degrees = Number(target);
+            const limit = degrees === -45 ? '（左限位）' : degrees === 45 ? '（右限位）' : '';
+            servoMessage = `目标 ${degrees}°${limit}。`;
+          }
+        }
+      } catch {
+        servoQueue.length = 0;
+        servoMessage = '舵机指令发送失败，请确认连接与视觉模式状态。';
+      } finally {
+        servoBusy = false;
+        renderServo();
+      }
+    }
+
+    async function loadCamera(controller) {
+      while (!controller.signal.aborted) {
+        let delay = 200;
+        try {
+          const response = await fetch('/camera.jpg', {
+            cache: 'no-store',
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(2000)])
+          });
+          if (!response.ok) throw new Error('camera unavailable');
+          if (response.status === 204) {
+            if (!controller.signal.aborted) showCameraMessage('等待摄像头画面…');
+            delay = 450;
+          } else {
+            const boxes = JSON.parse(response.headers.get('X-Face-Boxes') ?? '[]');
+            const frame = await createImageBitmap(await response.blob());
+            try {
+              if (!controller.signal.aborted) drawCameraFrame(frame, boxes);
+            } finally {
+              frame.close();
+            }
+          }
+        } catch {
+          if (!controller.signal.aborted) showCameraMessage('预览暂不可用，正在重试…');
+          delay = 700;
+        }
+        if (!controller.signal.aborted) await new Promise(resolve => setTimeout(resolve, delay));
+      }
+    }
+
+    function render(nextState, error = '') {
+      state = nextState;
+      connection.textContent = state === 'offline' ? '连接中断' : '已连接';
+      visionState.textContent = stateLabels[state] ?? '状态未知';
+      visionState.title = error === 'ESP_OK' ? '' : error;
+      visionSwitch.setAttribute('aria-checked', String(state === 'starting' || state === 'active'));
+      visionSwitch.disabled = setting || !['off', 'starting', 'active', 'error'].includes(state);
+      renderServo();
+
+      if (state === 'active') {
+        if (!cameraController) {
+          cameraController = new AbortController();
+          showCameraMessage('等待摄像头画面…');
+          void loadCamera(cameraController);
+        }
+      } else {
+        cameraController?.abort();
+        cameraController = undefined;
+        showCameraMessage(state === 'off' ? '开启视觉模式后显示摄像头画面，并启用人体跟随。' :
+                          state === 'offline' ? '等待连接…' : visionState.textContent);
+      }
+    }
+
+    async function readVision(command) {
+      const version = ++requestVersion;
+      try {
+        const options = {cache: 'no-store', signal: AbortSignal.timeout(2500)};
+        if (command) {
+          options.method = 'POST';
+          options.headers = {'X-Robot-Vision': command};
+        }
+        const response = await fetch('/vision', options);
+        if (!response.ok) throw new Error('vision unavailable');
+        const result = await response.json();
+        if (version !== requestVersion) return;
+        setting = false;
+        render(result.state, result.error);
+      } catch {
+        if (version !== requestVersion) return;
+        setting = false;
+        render('offline');
+      }
+    }
+
+    visionSwitch.addEventListener('click', () => {
+      setting = true;
+      visionSwitch.disabled = true;
+      renderServo();
+      void readVision(state === 'starting' || state === 'active' ? 'off' : 'on');
+    });
+    for (const button of servoButtons) {
+      button.addEventListener('click', () => void sendServo(button.dataset.servo));
+    }
+    async function poll() {
+      if (!setting) await readVision();
+      setTimeout(poll, 700);
+    }
+    void poll();
+  </script>
+</body>
+</html>

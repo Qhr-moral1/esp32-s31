@@ -1,0 +1,4 @@
+dependencies:
+  espressif/usb_host_uvc: "^2.6.0"
+  espressif/pedestrian_detect: "^0.3.3"
+  espressif/human_face_detect: "~0.5.2"

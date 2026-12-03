@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b1220">
+  <title>ESP32 无线遥控</title>
+  <style>
+    :root{color-scheme:dark;--bg:#0b1220;--panel:#152236;--border:#273b54;--text:#eaf4ff;--muted:#90a5be;--accent:#55dccc;--danger:#ff9a9a}
+    *{box-sizing:border-box}body{margin:0;min-height:100svh;background:radial-gradient(ellipse at 50% -15%,#183653 0%,var(--bg) 58%);font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:var(--text);display:grid;place-items:center;padding:24px 16px}
+    .app{width:min(100%,440px)}header{display:flex;align-items:center;gap:13px;margin-bottom:24px}.logo{width:46px;height:46px;border-radius:14px;display:grid;place-items:center;background:#193f47;color:var(--accent);border:1px solid #2e6870;font-size:23px}.heading{flex:1}h1{font-size:19px;letter-spacing:.4px;margin:0 0 4px}header p{font-size:12px;color:var(--muted);margin:0}.pill{font-size:12px;color:var(--muted);border:1px solid var(--border);background:#16253a;border-radius:999px;padding:8px 11px;white-space:nowrap}.pill::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:#71859d;margin-right:7px}.pill.ok::before{background:#54d7a2}.pill.error::before{background:#f59b9b}
+    .card{background:linear-gradient(155deg,#192b42,#111d2f);border:1px solid var(--border);border-radius:24px;padding:25px 20px 22px;box-shadow:0 20px 60px #0004}.card-top{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:28px}.card h2{font-size:16px;margin:0;font-weight:650}.hint{font-size:12px;color:var(--muted)}.joystick{position:relative;display:block;width:min(100%,212px);aspect-ratio:1;margin:0 auto;border:1px solid #44627d;border-radius:50%;background:radial-gradient(circle,#192a40 0 25%,#101c2d 26%);touch-action:none;user-select:none;cursor:grab;color:var(--muted)}
+    .joystick:disabled{opacity:.45;cursor:default}
+    .joystick:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+    .joystick-axis{position:absolute;inset:12%;display:grid;place-items:start center;pointer-events:none;font-size:15px}
+    .joystick-stick{position:absolute;left:50%;top:50%;width:29%;aspect-ratio:1;border-radius:50%;background:#345e6d;border:1px solid #65ccc9;box-shadow:0 5px 14px #0005;transform:translate(calc(-50% + var(--x, 0px)), calc(-50% + var(--y, 0px)));pointer-events:none}
+    .status{min-height:44px;margin-top:26px;border-radius:12px;background:#101c2d;border:1px solid #263a51;display:flex;gap:10px;align-items:center;justify-content:center;text-align:center;padding:10px;font-size:13px;color:var(--muted)}.status.success{color:var(--accent)}.status.error{color:var(--danger)}footer{text-align:center;color:#6f869f;font-size:12px;margin-top:18px;line-height:1.7}@media(max-width:360px){.card{padding:20px 13px}header{gap:9px}.pill{padding:7px}}
+    .chassis-control{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:-9px 0 22px;padding:12px 14px;border:1px solid var(--border);border-radius:14px;background:#101c2d}.chassis-title{font-size:14px;font-weight:650}.chassis-state{margin-top:4px;font-size:12px;color:var(--muted)}.chassis-state[data-state="enabled"]{color:var(--accent)}
+    .chassis-switch{position:relative;flex:none;width:56px;height:34px;border:1px solid #48627b;border-radius:999px;background:#283a50;cursor:pointer;touch-action:manipulation}.chassis-switch::after{content:"";position:absolute;inset:5px auto auto 5px;width:22px;height:22px;border-radius:50%;background:#c1d1e2;transition:transform .15s}.chassis-switch[aria-checked="true"]{background:#1d625f;border-color:var(--accent)}.chassis-switch[aria-checked="true"]::after{transform:translateX(22px);background:var(--accent)}.chassis-switch:focus-visible{outline:2px solid var(--accent);outline-offset:3px} .chassis-switch:disabled{cursor:default;opacity:.45}
+    .camera-preview{margin:0 0 22px;border:1px solid var(--border);border-radius:14px;overflow:hidden;background:#0b1220}
+    .camera-preview canvas{width:100%;height:auto;display:block}
+    .camera-preview canvas[hidden]{display:none}
+    .camera-status{margin:0;padding:14px;text-align:center;font-size:13px;color:var(--muted)}
+    @media(prefers-reduced-motion:reduce){.chassis-switch::after{transition:none}}
+  </style>
+</head>
+<body>
+  <main class="app">
+    <header>
+      <div class="logo" aria-hidden="true">⌘</div>
+      <div class="heading"><h1>ESP32 控制台</h1><p>Wireless Control Center</p></div>
+      <div class="pill" id="connection">正在连接</div>
+    </header>
+    <section class="card" aria-labelledby="title">
+      <div class="card-top"><h2 id="title">方向控制</h2><span class="hint">支持键盘 ↑ ↓ ← →</span></div>
+      <div class="chassis-control">
+        <div><div class="chassis-title" id="chassis-title">整车使能</div><div class="chassis-state" id="chassis-state" role="status">读取状态中</div></div>
+        <button type="button" class="chassis-switch" id="chassis-switch" role="switch" aria-checked="false" aria-labelledby="chassis-title" aria-describedby="chassis-state" disabled></button>
+      </div>
+      <div class="chassis-control">
+        <div><div class="chassis-title" id="vision-title">视觉模式</div><div class="chassis-state" id="vision-state" role="status">读取状态中</div></div>
+        <button type="button" class="chassis-switch" id="vision-switch" role="switch" aria-checked="false" aria-labelledby="vision-title" aria-describedby="vision-state" disabled></button>
+      </div>
+      <figure class="camera-preview" id="camera-preview" hidden>
+        <canvas id="camera-image" aria-label="带人脸标注的摄像头实时画面" hidden></canvas>
+        <figcaption class="camera-status" id="camera-status">等待摄像头画面…</figcaption>
+      </figure>
+      <button class="joystick" id="joystick" type="button" aria-label="方向摇杆，拖动或使用方向键，松开停车" disabled>
+        <span class="joystick-axis" aria-hidden="true">↑</span>
+        <span class="joystick-stick" aria-hidden="true"></span>
+      </button>
+      <div class="status" id="status" role="status" aria-live="polite">正在读取底盘状态…</div>
+    </section>
+    <footer>ESP32 SoftAP · 本地无线控制<br>请先连接 ESP32-S31-Test Wi-Fi</footer>
+  </main>
+  <script>
+    const statusEl = document.getElementById('status');
+    const connectionEl = document.getElementById('connection');
+    const chassisSwitch = document.getElementById('chassis-switch');
+    const chassisStateEl = document.getElementById('chassis-state');
+    const visionSwitch = document.getElementById('vision-switch');
+    const visionStateEl = document.getElementById('vision-state');
+    const cameraPreview = document.getElementById('camera-preview');
+    const cameraImage = document.getElementById('camera-image');
+    const cameraStatus = document.getElementById('camera-status');
+    const joystick = document.getElementById('joystick');
+    const keys = new Set();
+    const directions = {
+      ArrowUp:[1,0], w:[1,0], ArrowDown:[-1,0], s:[-1,0],
+      ArrowLeft:[0,1], a:[0,1], ArrowRight:[0,-1], d:[0,-1],
+    };
+    let pointer = null;
+    let axes = [0, 0];
+    let moveSocket = null;
+    let unacknowledged = 0;
+    let sentAt = 0;
+    let ready = false;
+    let pendingCenter = false;
+    const states = {
+      offline: ['离线', '底盘不可用。连接热点后可重新读取状态。'],
+      disabled: ['已失能', '打开整车使能后可发送方向指令或开启视觉模式。'],
+      enabled: ['已使能', '拖动摇杆或按住方向键，松开停车。'],
+    };
+    let chassisState = null;
+    let stopping = false;
+    let testOnly = false;
+    let switching = false;
+    let visionSwitching = false;
+    let visionReady = false;
+    let visionEnabled = false;
+    let visionStopping = false;
+    let pollId = 0;
+    let refreshTimer;
+    let cameraTimer;
+    let cameraController = null;
+
+    function notify(text, kind = '') {
+      statusEl.className = kind ? `status ${kind}` : 'status';
+      statusEl.textContent = text;
+    }
+
+    function setConnection(online) {
+      connectionEl.className = online ? 'pill ok' : 'pill error';
+      connectionEl.textContent = online ? '通信正常' : '通信失败';
+    }
+
+    function canMove() {
+      return !switching && !stopping && chassisState === 'enabled' && !testOnly;
+    }
+
+    function renderControls() {
+      chassisSwitch.setAttribute('aria-checked', String(chassisState === 'enabled'));
+      chassisSwitch.disabled = switching || stopping || (chassisState !== 'enabled' && chassisState !== 'disabled');
+      chassisStateEl.dataset.state = chassisState;
+      chassisStateEl.textContent = switching ? '正在切换…' : testOnly ? '仅测试通信' :
+        states[chassisState]?.[0] ?? '状态未知';
+      visionSwitch.setAttribute('aria-checked', String(canMove() && visionEnabled));
+      visionSwitch.disabled = !canMove() || !visionReady || visionSwitching || visionStopping;
+      if (chassisState === null) visionStateEl.textContent = '状态未知';
+      else if (stopping || visionStopping) visionStateEl.textContent = '正在停止跟踪…';
+      else if (!visionReady) visionStateEl.textContent = '视觉硬件未配置';
+      else if (!canMove()) visionStateEl.textContent = '整车失能';
+      else if (visionSwitching) visionStateEl.textContent = '正在切换…';
+      else visionStateEl.textContent = visionEnabled ? '人体居中跟踪' : '已关闭';
+      joystick.disabled = !canMove() || !ready;
+      syncCameraPreview();
+    }
+
+    function clearCameraImage() {
+      cameraImage.hidden = true;
+      cameraImage.width = 0;
+    }
+
+    function drawCameraFrame(image, faces) {
+      cameraImage.width = image.width;
+      cameraImage.height = image.height;
+      const context = cameraImage.getContext('2d');
+      context.drawImage(image, 0, 0);
+      context.strokeStyle = '#55dccc';
+      context.fillStyle = '#55dccc';
+      context.lineWidth = Math.max(2, image.width / 250);
+      context.font = `${Math.max(14, Math.round(image.width / 40))}px system-ui`;
+      for (const [left, top, right, bottom] of faces) {
+        const x = left * image.width / 10000;
+        const y = top * image.height / 10000;
+        context.strokeRect(x, y, (right - left) * image.width / 10000,
+                                 (bottom - top) * image.height / 10000);
+        context.fillText('人脸', x, Math.max(16, y - 4));
+      }
+      cameraImage.hidden = false;
+      cameraStatus.hidden = true;
+    }
+
+    function syncCameraPreview() {
+      const active = canMove() && visionEnabled && !visionSwitching && !visionStopping;
+      cameraPreview.hidden = !active;
+      if (!active) {
+        clearTimeout(cameraTimer);
+        cameraTimer = undefined;
+        cameraController?.abort();
+        cameraController = null;
+        clearCameraImage();
+        return;
+      }
+      if (!cameraController && cameraTimer === undefined) {
+        cameraStatus.hidden = false;
+        cameraStatus.textContent = '等待摄像头画面…';
+        void loadCameraFrame();
+      }
+    }
+
+    async function loadCameraFrame() {
+      cameraTimer = undefined;
+      const controller = new AbortController();
+      cameraController = controller;
+      const timeout = setTimeout(() => controller.abort(), 1200);
+      let nextDelay = 200;
+      try {
+        const response = await fetch('/camera.jpg', {cache:'no-store', signal:controller.signal});
+        if (!response.ok) throw new Error('预览暂不可用');
+        const jpeg = response.status === 204 ? null : await response.blob();
+        if (cameraController !== controller) return;
+        if (!jpeg) {
+          clearCameraImage();
+          cameraStatus.hidden = false;
+          cameraStatus.textContent = '等待摄像头画面…';
+          nextDelay = 450;
+          return;
+        }
+        const faces = JSON.parse(response.headers.get('X-Face-Boxes') ?? '[]');
+        const frame = await createImageBitmap(jpeg);
+        try {
+          if (cameraController === controller) drawCameraFrame(frame, faces);
+        } finally {
+          frame.close();
+        }
+      } catch {
+        if (cameraController !== controller) return;
+        clearCameraImage();
+        cameraStatus.hidden = false;
+        cameraStatus.textContent = '预览暂不可用，正在重试…';
+        nextDelay = 700;
+      } finally {
+        clearTimeout(timeout);
+        if (cameraController === controller) {
+          cameraController = null;
+          cameraTimer = setTimeout(loadCameraFrame, nextDelay);
+        }
+      }
+    }
+
+    function sendAxes(force = false) {
+      if (moveSocket?.readyState !== WebSocket.OPEN || (!force && unacknowledged)) return;
+      moveSocket.send(Uint8Array.from(axes, axis => axis + 100));
+      if (unacknowledged++ === 0) sentAt = performance.now();
+    }
+
+    function setAxes(forward, left, x, y) {
+      axes = [Math.round(100 * forward), Math.round(100 * left)];
+      joystick.style.setProperty('--x', x + 'px');
+      joystick.style.setProperty('--y', y + 'px');
+      // 松手的零帧直接跟在当前动作帧后面，不等下一轮发送。
+      const centered = !axes[0] && !axes[1];
+      pendingCenter = centered && unacknowledged >= 2;
+      if (!centered || !pendingCenter) sendAxes(centered);
+    }
+
+    function cancelMove() {
+      keys.clear();
+      const previousPointer = pointer;
+      pointer = null;
+      if (previousPointer !== null && joystick.hasPointerCapture(previousPointer)) {
+        joystick.releasePointerCapture(previousPointer);
+      }
+      setAxes(0, 0, 0, 0);
+    }
+
+    function updateMoveSocket() {
+      if (document.hidden) return;
+      if (moveSocket) {
+        if (unacknowledged && performance.now() - sentAt >= 250) {
+          cancelMove();
+          moveSocket.close();
+          return;
+        }
+        if (canMove() && ready && axes.some(Boolean)) sendAxes();
+        return;
+      }
+      if (!canMove()) return;
+      const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const socket = new WebSocket(protocol + '//' + location.host + '/move');
+      moveSocket = socket;
+      socket.addEventListener('open', () => sendAxes(true));
+      socket.addEventListener('message', () => {
+        if (unacknowledged) --unacknowledged;
+        if (!ready) {
+          ready = true;
+          renderControls();
+        }
+        if (!unacknowledged && canMove() && !axes.some(Boolean)) {
+          // 如果中心帧被较早的两帧挡住，这里补发一次中心帧。
+          if (pendingCenter) {
+            pendingCenter = false;
+            sendAxes(true);
+          }
+        }
+      });
+      socket.addEventListener('close', () => {
+        moveSocket = null;
+        unacknowledged = 0;
+        pendingCenter = false;
+        ready = false;
+        cancelMove();
+        renderControls();
+      });
+    }
+
+    function updatePointer(event) {
+      if (event.pointerId !== pointer) return;
+      const bounds = joystick.getBoundingClientRect();
+      const radius = bounds.width * 0.35;
+      const x = event.clientX - bounds.left - bounds.width / 2;
+      const y = event.clientY - bounds.top - bounds.height / 2;
+      const distance = Math.hypot(x, y);
+      if (distance <= radius * 0.1) {
+        setAxes(0, 0, 0, 0);
+        return;
+      }
+      const strength = Math.min(1, (distance / radius - 0.1) / 0.9);
+      setAxes(-y * strength / distance, -x * strength / distance,
+              x * Math.min(radius, distance) / distance, y * Math.min(radius, distance) / distance);
+    }
+
+    function updateKeys() {
+      if (pointer !== null) return;
+      let forward = 0, left = 0;
+      for (const key of keys) {
+        forward += directions[key][0];
+        left += directions[key][1];
+      }
+      const magnitude = Math.max(1, Math.hypot(forward, left));
+      const radius = joystick.clientWidth * 0.35;
+      setAxes(forward / magnitude, left / magnitude, -left * radius / magnitude, -forward * radius / magnitude);
+    }
+
+    function applyChassisState(status = null) {
+      const state = status?.state ?? null;
+      const pending = status?.stopping === true;
+      const test = status?.testOnly === true;
+      visionReady = status?.visionReady === true;
+      visionEnabled = status?.visionEnabled === true;
+      visionStopping = status?.visionStopping === true;
+      if (state !== chassisState || pending !== stopping || test !== testOnly) {
+        const stopped = stopping && state === 'disabled';
+        chassisState = state;
+        stopping = pending;
+        testOnly = test;
+        cancelMove();
+        if (stopped) notify('已失能，板端确认运动和视觉已停止。', 'success');
+        else if (stopping) notify('正在确认运动和视觉已停止…');
+        else if (testOnly) notify('当前为通信测试模式。');
+        else if (state) notify(states[state][1]);
+      }
+      renderControls();
+    }
+
+    async function requestText(path, body, controller = new AbortController()) {
+      const timer = setTimeout(() => controller.abort(), 4000);
+      try {
+        const options = {cache:'no-store', signal:controller.signal};
+        if (body !== undefined) {
+          options.method = 'POST';
+          options.headers = {'Content-Type':'text/plain;charset=UTF-8'};
+          options.body = body;
+        }
+        const response = await fetch(path, options);
+        const reply = await response.text();
+        if (!response.ok) throw new Error(reply ? `HTTP ${response.status} ${reply}` : `HTTP ${response.status}`);
+        return reply;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    async function readChassis(action) {
+      const status = JSON.parse(await requestText('/chassis', action));
+      if (typeof status?.state !== 'string' || !Object.hasOwn(states, status.state)) {
+        throw new Error('无效的底盘状态回执');
+      }
+      return status;
+    }
+
+    function scheduleRefresh(delay = stopping || visionStopping ? 150 : 1500) {
+      clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(refreshChassis, delay);
+    }
+
+    async function refreshChassis() {
+      if (switching || visionSwitching) return;
+      const revision = ++pollId;
+      try {
+        const status = await readChassis();
+        if (revision !== pollId) return;
+        applyChassisState(status);
+        setConnection(true);
+      } catch {
+        if (revision !== pollId) return;
+        applyChassisState();
+        setConnection(false);
+        notify('正在重新读取底盘状态。', 'error');
+      } finally {
+        if (revision === pollId) scheduleRefresh();
+      }
+    }
+
+    function errorText(error) {
+      return error.name === 'AbortError' ? '请求超时' : error.message;
+    }
+
+    async function toggleChassis() {
+      if (chassisSwitch.disabled) return;
+      const enable = chassisState === 'disabled';
+      switching = true;
+      ++pollId;
+      cancelMove();
+      clearTimeout(refreshTimer);
+      renderControls();
+      notify(enable ? '正在使能整车…' : '正在停止运动和视觉…');
+      try {
+        const status = await readChassis(enable ? 'enable' : 'disable');
+        applyChassisState(status);
+        setConnection(true);
+        if (!enable && status.state === 'disabled') notify('已失能，板端确认运动和视觉已停止。', 'success');
+      } catch (error) {
+        applyChassisState();
+        setConnection(false);
+        notify(`切换未确认：${errorText(error)}`, 'error');
+      } finally {
+        switching = false;
+        renderControls();
+        scheduleRefresh(chassisState === null ? 150 : undefined);
+      }
+    }
+
+    async function toggleVision() {
+      if (visionSwitch.disabled) return;
+      const revision = ++pollId;
+      visionSwitching = true;
+      clearTimeout(refreshTimer);
+      renderControls();
+      try {
+        const status = await readChassis(visionEnabled ? 'vision-off' : 'vision-on');
+        if (revision !== pollId) return;
+        applyChassisState(status);
+        setConnection(true);
+      } catch (error) {
+        if (revision !== pollId) return;
+        notify(`视觉切换未确认：${errorText(error)}`, 'error');
+      } finally {
+        visionSwitching = false;
+        renderControls();
+        if (!switching) scheduleRefresh(150);
+      }
+    }
+
+    chassisSwitch.addEventListener('click', toggleChassis);
+    visionSwitch.addEventListener('click', toggleVision);
+    joystick.addEventListener('pointerdown', event => {
+      if (joystick.disabled || pointer !== null || event.button !== 0) return;
+      keys.clear();
+      pointer = event.pointerId;
+      joystick.setPointerCapture(pointer);
+      updatePointer(event);
+    });
+    joystick.addEventListener('pointermove', updatePointer);
+    for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+      joystick.addEventListener(name, event => {
+        if (event.pointerId === pointer) cancelMove();
+      });
+    }
+    window.addEventListener('keydown', event => {
+      const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+      if (joystick.disabled || pointer !== null || !Object.hasOwn(directions, key) ||
+          event.altKey || event.ctrlKey || event.metaKey ||
+          ['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName)) return;
+      event.preventDefault();
+      if (keys.has(key)) return;
+      keys.add(key);
+      updateKeys();
+    });
+    window.addEventListener('keyup', event => {
+      const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+      if (keys.delete(key)) updateKeys();
+    });
+    window.addEventListener('blur', cancelMove);
+    window.addEventListener('pagehide', cancelMove);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) cancelMove();
+    });
+    setInterval(updateMoveSocket, 60);
+    refreshChassis();
+  </script>
+</body>
+</html>
